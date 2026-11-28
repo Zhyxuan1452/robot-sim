@@ -13,8 +13,9 @@
   .row { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
   canvas { background: #1e293b; border-radius: 8px; display: block; }
   .panel { flex: 1; min-width: 260px; }
-  .stat { background: #1e293b; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+  .stat { background: #1e293b; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; line-height: 1.9; }
   .stat b { color: #38bdf8; font-weight: 600; }
+  .stat .done { color: #4ade80; }
   .pad { display: grid; grid-template-columns: repeat(3, 64px); gap: 8px; justify-content: center; }
   button { background: #334155; color: #e2e8f0; border: 0; border-radius: 8px;
            padding: 14px 0; font-size: 15px; cursor: pointer; }
@@ -31,7 +32,7 @@
 <body>
 <div class="wrap">
   <h1>智能巡检机器人 · 二维仿真</h1>
-  <div class="sub">用方向键或按钮控制机器人；障碍物与边界不可通过。</div>
+  <div class="sub">走过全部巡检点（A/B/C）后回到起点，才算完成一轮巡检。障碍物与边界不可通过。</div>
 
   <div class="row">
     <canvas id="map" width="500" height="500"></canvas>
@@ -40,6 +41,7 @@
       <div class="stat">
         位置：<b id="pos">-</b><br>
         状态：<b id="status">-</b><br>
+        巡检点：<b id="cps">-</b><br>
         完成轮次：<b id="count">0</b>
       </div>
 
@@ -72,7 +74,6 @@ function draw() {
   const m = state.map;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // 网格
   ctx.strokeStyle = '#334155';
   ctx.lineWidth = 1;
   for (let x = 0; x <= m.width; x++) {
@@ -95,6 +96,21 @@ function draw() {
   ctx.strokeRect(state.start.x * CELL + 6, state.start.y * CELL + 6, CELL - 12, CELL - 12);
   ctx.setLineDash([]);
 
+  // 巡检点
+  for (const cp of state.checkpoints) {
+    const px = cp.x * CELL, py = cp.y * CELL;
+    ctx.fillStyle = cp.visited ? '#22c55e' : 'rgba(251,191,36,0.15)';
+    ctx.strokeStyle = cp.visited ? '#16a34a' : '#fbbf24';
+    ctx.lineWidth = 2;
+    ctx.fillRect(px + 9, py + 9, CELL - 18, CELL - 18);
+    ctx.strokeRect(px + 9, py + 9, CELL - 18, CELL - 18);
+    ctx.fillStyle = cp.visited ? '#052e16' : '#fbbf24';
+    ctx.font = 'bold 16px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(cp.id, px + CELL / 2, py + CELL / 2 + 1);
+  }
+
   // 机器人
   const cx = state.robot.x * CELL + CELL / 2;
   const cy = state.robot.y * CELL + CELL / 2;
@@ -111,15 +127,23 @@ function render() {
   draw();
   document.getElementById('pos').textContent =
     '(' + state.robot.x + ', ' + state.robot.y + ')';
-  document.getElementById('status').textContent =
-    state.status === 'away' ? '已离开起点（返回起点可完成一轮）' : '在起点 / 尚未出发';
+  document.getElementById('status').textContent = state.status === 'away'
+    ? '已离开起点（需巡检全部检查点后返回）'
+    : '在起点 / 尚未出发';
+
+  const p = state.progress;
+  const el = document.getElementById('cps');
+  el.textContent = p.visited + ' / ' + p.total;
+  el.className = (p.total > 0 && p.visited === p.total) ? 'done' : '';
+
   document.getElementById('count').textContent = state.rounds.length;
 
   const ul = document.getElementById('rounds');
   ul.innerHTML = '';
   for (const r of state.rounds) {
     const li = document.createElement('li');
-    li.textContent = '第 ' + r.round + ' 轮  ' + r.finished_at;
+    li.textContent = '第 ' + r.round + ' 轮  ' + r.finished_at +
+                     '（巡检点 ' + (r.checkpoints !== undefined ? r.checkpoints : '-') + ' 个）';
     ul.appendChild(li);
   }
 }
@@ -130,6 +154,12 @@ async function loadState() {
   render();
 }
 
+function setMsg(text, cls) {
+  const msg = document.getElementById('msg');
+  msg.className = 'msg' + (cls ? ' ' + cls : '');
+  msg.textContent = text;
+}
+
 async function move(dir) {
   const res = await fetch('/api/move', {
     method: 'POST',
@@ -137,18 +167,20 @@ async function move(dir) {
     body: JSON.stringify({ dir: dir })
   });
   const r = await res.json();
-  const msg = document.getElementById('msg');
+
   if (!r.ok) {
-    msg.className = 'msg warn';
-    msg.textContent = r.reason === 'blocked' ? '前方有障碍物，移动受阻'
-                    : r.reason === 'out_of_bounds' ? '已到地图边界，移动受阻'
-                    : '无效方向';
+    setMsg(r.reason === 'blocked' ? '前方有障碍物，移动受阻'
+         : r.reason === 'out_of_bounds' ? '已到地图边界，移动受阻'
+         : '无效方向', 'warn');
   } else if (r.round_completed) {
-    msg.className = 'msg ok';
-    msg.textContent = '已返回起点，完成一轮巡检并记录';
+    setMsg('已返回起点，完成一轮巡检并记录', 'ok');
+  } else if (r.returned_incomplete) {
+    const remain = r.progress.total - r.progress.visited;
+    setMsg('回到起点，但还有 ' + remain + ' 个巡检点未完成，本轮不计', 'warn');
+  } else if (r.checkpoint_hit) {
+    setMsg('到达巡检点 ' + r.checkpoint_hit + '（' + r.progress.visited + '/' + r.progress.total + '）', 'ok');
   } else {
-    msg.className = 'msg';
-    msg.textContent = '移动成功';
+    setMsg('移动成功');
   }
   await loadState();
 }

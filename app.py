@@ -3,11 +3,14 @@ from flask import Flask, jsonify, request, send_from_directory
 from sim import Sim
 
 app = Flask(__name__, static_folder="static", static_url_path="")
+
+# 地图配置：10x10，起点 (1,1)，巡检点 A(3,3) B(7,3) C(5,8)
 sim = Sim(
     width=10,
     height=10,
     start=(1, 1),
     obstacles=[(2, 1), (4, 4), (4, 5), (6, 7), (7, 7), (8, 2)],
+    checkpoints=[(3, 3), (7, 3), (5, 8)],
 )
 
 
